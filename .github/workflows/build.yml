@@ -1,0 +1,88 @@
+name: Build C63
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      CCACHE_COMPILERCHECK: '%compiler% -dumpmachine; %compiler% -dumpversion'
+      CCACHE_NOHASHDIR: 'true'
+      CCACHE_HARDLINK: 'true'
+      CCACHE_BASEDIR: '${{ github.workspace }}'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # The framework core lives in another repository. It is pinned here to the exact commit this
+      # source was taken from, and cloned with its own history because the build reads it for version info.
+      - name: Fetch core (pinned)
+        run: |
+          git clone --recursive https://github.com/JingMatrix/LSPosed.git core
+          git -C core checkout e00c5c5038bbcc14e0b382ab893301d6993e6989
+          git -C core submodule update --init --recursive
+
+      # Optional: sign with your own key. Without these secrets the build is signed with the debug key.
+      - name: Write key
+        env:
+          KEY_STORE: ${{ secrets.KEY_STORE }}
+          KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          ALIAS: ${{ secrets.ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEY_STORE" ]; then
+            echo "androidStorePassword=$KEY_STORE_PASSWORD" >> gradle.properties
+            echo "androidKeyAlias=$ALIAS" >> gradle.properties
+            echo "androidKeyPassword=$KEY_PASSWORD" >> gradle.properties
+            echo "androidStoreFile=key.jks" >> gradle.properties
+            echo "$KEY_STORE" | base64 --decode > key.jks
+          fi
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Setup ninja
+        uses: seanmiddleditch/gha-setup-ninja@v6
+        with:
+          version: 1.12.0
+
+      - name: Remove Android's cmake
+        shell: bash
+        run: rm -rf $ANDROID_HOME/cmake
+
+      - name: Build with Gradle
+        run: |
+          {
+            echo 'org.gradle.parallel=true'
+            echo 'org.gradle.jvmargs=-Xmx2048m'
+            echo 'android.native.buildOutput=verbose'
+          } >> gradle.properties
+          ./gradlew buildAll
+
+      - name: Upload release build
+        uses: actions/upload-artifact@v7
+        with:
+          name: C63-release
+          path: out/release/*
+
+      - name: Upload debug build
+        uses: actions/upload-artifact@v7
+        with:
+          name: C63-debug
+          path: out/debug/*
